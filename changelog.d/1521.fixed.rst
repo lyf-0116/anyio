@@ -1,0 +1,3 @@
+Fixed task groups reporting a task's exception on exit even when it had already been
+retrieved via its task handle, and unwrapped ``TaskFailed`` to the original exception
+when it propagates out of the task group body

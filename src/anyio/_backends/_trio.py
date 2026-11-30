@@ -67,6 +67,8 @@ from .._core._exceptions import (
     BusyResourceError,
     ClosedResourceError,
     EndOfStream,
+    TaskCancelled,
+    TaskFailed,
 )
 from .._core._sockets import convert_ipv6_sockaddr
 from .._core._streams import create_memory_object_stream
@@ -216,6 +218,7 @@ class TaskGroup(abc.TaskGroup):
     def __init__(self) -> None:
         self._entered = False
         self._active = False
+        self._handles: list[TaskHandle[Any]] = []
         self._nursery_manager = trio.open_nursery(strict_exception_groups=True)
         self.cancel_scope = None  # type: ignore[assignment]
 
@@ -235,10 +238,53 @@ class TaskGroup(abc.TaskGroup):
         exc_val: BaseException | None,
         exc_tb: TracebackType | None,
     ) -> bool:
+        propagated_exc: BaseException | None = None
+        if (
+            isinstance(exc_val, TaskFailed)
+            and not isinstance(exc_val, TaskCancelled)
+            and exc_val.__cause__ is not None
+        ):
+            # Report the original exception from the task instead of the
+            # TaskFailed wrapper it was delivered in
+            if any(handle._exception is exc_val.__cause__ for handle in self._handles):
+                # The nursery has already collected this exception from the
+                # child task, so drop the wrapper to avoid reporting it twice
+                propagated_exc = exc_val.__cause__
+                exc_type = exc_val = exc_tb = None
+            else:
+                exc_val = exc_val.__cause__
+                exc_type = type(exc_val)
+                exc_tb = exc_val.__traceback__
+
         try:
             # trio.Nursery.__exit__ returns bool; .open_nursery has wrong type
             return await self._nursery_manager.__aexit__(exc_type, exc_val, exc_tb)  # type: ignore[return-value]
         except BaseExceptionGroup as exc:
+            # Don't report exceptions that were already delivered to the caller
+            # via their task handles, unless they're propagating out of the
+            # task group right now
+            delivered_exceptions = [
+                handle._exception
+                for handle in self._handles
+                if handle._exception_delivered
+                and isinstance(handle._exception, Exception)
+            ]
+            if delivered_exceptions:
+                matched, rest = exc.split(
+                    lambda subexc: (
+                        subexc is not propagated_exc
+                        and any(subexc is exc_ for exc_ in delivered_exceptions)
+                    )
+                )
+                if matched is not None:
+                    if rest is None:
+                        return True
+
+                    if not rest.split(trio.Cancelled)[1]:
+                        raise trio.Cancelled._create() from rest
+
+                    raise rest from None
+
             if not exc.split(trio.Cancelled)[1]:
                 raise trio.Cancelled._create() from exc
 
@@ -246,6 +292,7 @@ class TaskGroup(abc.TaskGroup):
         finally:
             del exc_val, exc_tb
             self._active = False
+            self._handles.clear()
 
     def _check_active(self, coro: Coroutine | None = None) -> None:
         if not self._active:
@@ -269,6 +316,7 @@ class TaskGroup(abc.TaskGroup):
         self._check_active(coro)
         final_name = get_coro_name(coro, name)
         handle = TaskHandle(coro, final_name)
+        self._handles.append(handle)
         if context is not None:
             context.run(
                 partial(self._nursery.start_soon, handle._run_coro, name=handle.name)
@@ -299,6 +347,7 @@ class TaskGroup(abc.TaskGroup):
                 wrapper_task_status.real_task_status = task_status
 
             handle = TaskHandle(coro, final_name)
+            self._handles.append(handle)
             await handle._run_coro()
 
         self._check_active()

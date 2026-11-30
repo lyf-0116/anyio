@@ -2317,18 +2317,17 @@ class TestCreateTask:
         async def taskfunc() -> NoReturn:
             raise RuntimeError("dummy error")
 
-        with pytest.RaisesGroup(pytest.RaisesExc(RuntimeError, match="dummy error")):
-            async with create_task_group() as tg:
-                handle = tg.create_task(taskfunc())
-                with pytest.raises(
-                    TaskNotFinished, match="the task has not finished yet"
-                ):
-                    handle.exception  # noqa: B018
+        # The exception is delivered via the handle, so the task group must not
+        # report it again on exit
+        async with create_task_group() as tg:
+            handle = tg.create_task(taskfunc())
+            with pytest.raises(TaskNotFinished, match="the task has not finished yet"):
+                handle.exception  # noqa: B018
 
-                with pytest.raises(TaskFailed, match="the task raised an exception"):
-                    await handle
+            with pytest.raises(TaskFailed, match="the task raised an exception"):
+                await handle
 
-                assert handle.status is TaskHandle.Status.FAILED
+            assert handle.status is TaskHandle.Status.FAILED
 
         assert re.match(
             r"<TaskHandle failed "
@@ -2339,6 +2338,17 @@ class TestCreateTask:
         assert isinstance(handle.exception, RuntimeError)
         with pytest.raises(TaskFailed, match="the task raised an exception"):
             handle.return_value  # noqa: B018
+
+    async def test_exception_propagated_from_handle(self) -> None:
+        async def taskfunc() -> NoReturn:
+            raise RuntimeError("dummy error")
+
+        # A TaskFailed propagating out of the task group body is unwrapped, and
+        # the original exception is reported only once
+        with pytest.RaisesGroup(pytest.RaisesExc(RuntimeError, match="dummy error")):
+            async with create_task_group() as tg:
+                handle = tg.create_task(taskfunc())
+                await handle
 
     def test_base_exception(
         self, anyio_backend_name: str, anyio_backend_options: dict[str, Any]

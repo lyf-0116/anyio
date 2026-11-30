@@ -76,6 +76,8 @@ from .._core._exceptions import (
     ClosedResourceError,
     EndOfStream,
     RunFinishedError,
+    TaskCancelled,
+    TaskFailed,
     WouldBlock,
 )
 from .._core._sockets import convert_ipv6_sockaddr
@@ -621,6 +623,7 @@ class TaskGroup(abc.TaskGroup):
         self._entered = False
         self._exceptions: list[BaseException] = []
         self._tasks: set[asyncio.Task] = set()
+        self._task_handles: dict[asyncio.Task, TaskHandle[Any]] = {}
         self._on_completed_fut: asyncio.Future[None] | None = None
 
     async def __aenter__(self) -> Self:
@@ -641,7 +644,20 @@ class TaskGroup(abc.TaskGroup):
         try:
             if exc_val is not None:
                 self.cancel_scope.cancel()
-                if not isinstance(exc_val, CancelledError):
+                if (
+                    isinstance(exc_val, TaskFailed)
+                    and not isinstance(exc_val, TaskCancelled)
+                    and exc_val.__cause__ is not None
+                ):
+                    # Report the original exception from the task instead of the
+                    # TaskFailed wrapper it was delivered in
+                    exc_val = exc_val.__cause__
+                    exc_type = type(exc_val)
+                    exc_tb = exc_val.__traceback__
+
+                if not isinstance(exc_val, CancelledError) and all(
+                    exc is not exc_val for exc in self._exceptions
+                ):
                     self._exceptions.append(exc_val)
 
             loop = get_running_loop()
@@ -674,13 +690,21 @@ class TaskGroup(abc.TaskGroup):
                     # anyway
                     await AsyncIOBackend.cancel_shielded_checkpoint()
 
-                if self._exceptions:
+                # Don't report exceptions that were already delivered to the
+                # caller via their task handles, unless they're propagating out
+                # of the task group right now
+                exceptions = [
+                    exc
+                    for exc in self._exceptions
+                    if exc is exc_val or not self._was_exception_delivered(exc)
+                ]
+                if exceptions:
                     # The exception that got us here should already have been
                     # added to self._exceptions so it's ok to break exception
                     # chaining and avoid adding a "During handling of above..."
                     # for each nesting level.
                     raise BaseExceptionGroup(
-                        "unhandled errors in a TaskGroup", self._exceptions
+                        "unhandled errors in a TaskGroup", exceptions
                     ) from None
                 elif exc_val:
                     raise exc_val
@@ -692,7 +716,13 @@ class TaskGroup(abc.TaskGroup):
 
             return self.cancel_scope.__exit__(exc_type, exc_val, exc_tb)
         finally:
-            del exc_val, exc_tb, self._exceptions
+            del exc_val, exc_tb, self._exceptions, self._task_handles
+
+    def _was_exception_delivered(self, exc: BaseException) -> bool:
+        return isinstance(exc, Exception) and any(
+            handle._exception_delivered and handle._exception is exc
+            for handle in self._task_handles.values()
+        )
 
     def _spawn(
         self,
@@ -737,7 +767,14 @@ class TaskGroup(abc.TaskGroup):
                     return
 
                 if task_status_future is None or task_status_future.done():
-                    if not isinstance(exc, CancelledError):
+                    handle = self._task_handles.get(_task)
+                    delivered = (
+                        isinstance(exc, Exception)
+                        and handle is not None
+                        and handle._exception_delivered
+                        and handle._exception is exc
+                    )
+                    if not isinstance(exc, CancelledError) and not delivered:
                         self._exceptions.append(exc)
 
                     if not self.cancel_scope._effectively_cancelled:
@@ -790,6 +827,7 @@ class TaskGroup(abc.TaskGroup):
         _task_states[task] = TaskState(parent_id=parent_id, cancel_scope=initial_scope)
         initial_scope._tasks.add(task)
         self._tasks.add(task)
+        self._task_handles[task] = handle
         if sys.version_info >= (3, 14) and self.cancel_scope._host_task is not None:
             asyncio.future_add_to_awaited_by(task, self.cancel_scope._host_task)
 

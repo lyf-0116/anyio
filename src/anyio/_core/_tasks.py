@@ -252,6 +252,10 @@ class TaskHandle(Generic[T_co, T_startval_co]):
     terminated by a :exc:`BaseException`, :exc:`TaskFailed` will be raised (or its
     subclass :exc:`TaskCancelled` if the task was cancelled).
 
+    Once the task's exception has been retrieved via this handle (by awaiting it, or
+    via :attr:`exception` or :attr:`return_value`), the task group will not report it
+    again on exit, unless the exception is not an :exc:`Exception` subclass.
+
     .. versionadded:: 4.14.0
     """
 
@@ -288,6 +292,7 @@ class TaskHandle(Generic[T_co, T_startval_co]):
         "_cancelled_exc_class",
         "_coro",
         "_exception",
+        "_exception_delivered",
         "_finished_event",
         "_name",
         "_return_value",
@@ -309,6 +314,7 @@ class TaskHandle(Generic[T_co, T_startval_co]):
         self._cancel_scope = cancel_scope if cancel_scope is not None else CancelScope()
         self._finished_event = Event()
         self._exception: BaseException | None = None
+        self._exception_delivered = False
 
         if name is not None:
             self._name = str(name)
@@ -404,6 +410,7 @@ class TaskHandle(Generic[T_co, T_startval_co]):
             case TaskHandle.Status.CANCELLED:
                 raise TaskCancelled("the task was cancelled") from self._exception
             case TaskHandle.Status.FAILED:
+                self._exception_delivered = True
                 return self._exception
 
     @property
@@ -426,6 +433,7 @@ class TaskHandle(Generic[T_co, T_startval_co]):
             case TaskHandle.Status.CANCELLED:
                 raise TaskCancelled("the task was cancelled") from self._exception
             case TaskHandle.Status.FAILED:
+                self._exception_delivered = True
                 raise TaskFailed("the task raised an exception") from self._exception
 
     @property

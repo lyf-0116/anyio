@@ -49,6 +49,15 @@ Both :meth:`~.abc.TaskGroup.start_soon` and :meth:`~.TaskGroup.create_task` retu
 .. versionchanged:: 4.14.0
     :meth:`~.abc.TaskGroup.start_soon` now returns a :class:`~.TaskHandle`.
 
+If a task fails with an exception, the exception is normally reported by the task
+group on exit (wrapped in an exception group). If, however, the exception was already
+retrieved via the task handle (by awaiting the handle, or by accessing
+:attr:`~.TaskHandle.exception` or :attr:`~.TaskHandle.return_value`), the task group
+will not report it again. Should a :exc:`~.TaskFailed` exception propagate out of the
+task group body, the task group will report the original exception in its place.
+Exceptions that are not :exc:`Exception` subclasses (such as :exc:`SystemExit`) are
+always reported by the task group, even if they were retrieved via a task handle.
+
 .. _start_initialize:
 
 Starting and initializing tasks
