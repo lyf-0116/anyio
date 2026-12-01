@@ -1,0 +1,1 @@
+Fixed ``as_connectable()`` returning a connectable unchanged even when ``tls=True`` was passed, resulting in an unencrypted connection, and fixed ``TLSConnectable`` performing a server-side handshake when no host name was provided

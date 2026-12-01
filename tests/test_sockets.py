@@ -3381,6 +3381,13 @@ class TestAsConnectable:
         connectable = TCPConnectable("localhost", 1234)
         assert as_connectable(connectable) is connectable
 
+    def test_tls_wraps_connectable(self) -> None:
+        tcp_connectable = TCPConnectable("localhost", 1234)
+        connectable = as_connectable(tcp_connectable, tls=True)
+        assert isinstance(connectable, TLSConnectable)
+        assert connectable.connectable is tcp_connectable
+        assert connectable.hostname == "localhost"
+
     @pytest.mark.parametrize(
         "addr",
         [

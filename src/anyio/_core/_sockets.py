@@ -1011,7 +1011,9 @@ def as_connectable(
     """
     Return a byte stream connectable from the given object.
 
-    If a bytestream connectable is given, it is returned unchanged.
+    If a bytestream connectable is given, it is returned unchanged, unless
+    ``tls=True`` is passed, in which case it is wrapped in a
+    :class:`~.streams.tls.TLSConnectable` like any other connectable.
     If a tuple of (host, port) is given, a TCP connectable is returned.
     If a string or bytes path is given, a UNIX connectable is returned.
 
@@ -1031,9 +1033,12 @@ def as_connectable(
         exception if the server does the same
 
     """
-    connectable: TCPConnectable | UNIXConnectable | TLSConnectable
+    connectable: ByteStreamConnectable
     if isinstance(remote, ByteStreamConnectable):
-        return remote
+        if not tls:
+            return remote
+
+        connectable = remote
     elif isinstance(remote, tuple) and len(remote) == 2:
         connectable = TCPConnectable(*remote)
     elif isinstance(remote, (str, bytes, PathLike)):

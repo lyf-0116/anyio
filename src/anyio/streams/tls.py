@@ -378,6 +378,7 @@ class TLSListener(Listener[TLSStream]):
                 with fail_after(self.handshake_timeout):
                     wrapped_stream = await TLSStream.wrap(
                         stream,
+                        server_side=True,
                         ssl_context=self.ssl_context,
                         standard_compatible=self.standard_compatible,
                     )
@@ -436,6 +437,7 @@ class TLSConnectable(ByteStreamConnectable):
         try:
             return await TLSStream.wrap(
                 stream,
+                server_side=False,
                 hostname=self.hostname,
                 ssl_context=self.ssl_context,
                 standard_compatible=self.standard_compatible,
